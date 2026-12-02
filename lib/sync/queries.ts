@@ -18,6 +18,7 @@ import { accrue, type BillingConfig, type Movement } from '../accrual';
 import { DEFAULT_BILLING_CONFIG, DEFAULT_ITEM_MINIMUM_DAYS } from '../accrual';
 import type { OutstandingLine } from '../accounts/service';
 import type { StockRow } from '../stock/service';
+import { DEFAULT_ITEM_OVERDUE_DAYS } from '../validation/items';
 import { availabilityByItem, isLowStock, qtyAvailable } from './availability';
 import { hasIndexedDb, yardDb } from './db';
 
@@ -30,6 +31,7 @@ interface MirrorItem {
   ratePerDay: number;
   replacementRate: number;
   minimumDays: number;
+  overdueDays?: number;
   isActive: boolean;
   sortOrder?: number;
 }
@@ -98,6 +100,7 @@ export async function mirrorStock(): Promise<StockRow[]> {
         // Mirrored rows predating the column carry nothing; the schema default
         // is the honest stand-in until the next pull refreshes them.
         minimumDays: item.minimumDays ?? DEFAULT_ITEM_MINIMUM_DAYS,
+        overdueDays: item.overdueDays ?? DEFAULT_ITEM_OVERDUE_DAYS,
         isActive: item.isActive,
         isNegative: available < 0,
         isLow: isLowStock(item.qtyOwned, available),

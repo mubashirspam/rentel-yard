@@ -257,6 +257,12 @@ export const items = pgTable(
      * genuinely bill by the day are set to 1.
      */
     minimumDays: integer('minimum_days').notNull().default(5),
+    /**
+     * Days on rent before a lot of this item counts as overdue (R-07): held
+     * on day N is fine, day N + 1 is overdue. A reminder only — it never
+     * changes a bill — so it is read live, not snapshotted onto the issue.
+     */
+    overdueDays: integer('overdue_days').notNull().default(15),
     qtyOwned: integer('qty_owned').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
     sortOrder: integer('sort_order').notNull().default(0),
@@ -269,6 +275,7 @@ export const items = pgTable(
     // `dayCount` already floors at one. Zero would read as "no minimum" while
     // behaving identically to one, which is a distinction nobody can act on.
     check('items_minimum_days_check', sql`${t.minimumDays} >= 1`),
+    check('items_overdue_days_check', sql`${t.overdueDays} >= 1`),
   ],
 );
 

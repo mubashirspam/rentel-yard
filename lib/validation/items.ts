@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { DEFAULT_ITEM_MINIMUM_DAYS } from '../accrual';
 import { paise, shortText } from './common';
 
+/** The yard's usual overdue limit: on rent for more than 15 days. */
+export const DEFAULT_ITEM_OVERDUE_DAYS = 15;
+
 /**
  * The shape of an item, with no defaults on it.
  *
@@ -36,6 +39,8 @@ const itemFields = z.object({
    * silently multiplies every bill the item appears on.
    */
   minimumDays: z.number().int().min(1).max(365),
+  /** Days on rent before the item shows as overdue. Day N is fine, day N + 1 is overdue. */
+  overdueDays: z.number().int().min(1).max(365),
   qtyOwned: z.number().int().nonnegative(),
   sortOrder: z.number().int(),
 });
@@ -45,6 +50,7 @@ export const createItemSchema = itemFields.extend({
   replacementRate: paise.default(0),
   purchaseCost: paise.default(0),
   minimumDays: z.number().int().min(1).max(365).default(DEFAULT_ITEM_MINIMUM_DAYS),
+  overdueDays: z.number().int().min(1).max(365).default(DEFAULT_ITEM_OVERDUE_DAYS),
   qtyOwned: z.number().int().nonnegative().default(0),
   sortOrder: z.number().int().default(0),
 });

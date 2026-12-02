@@ -25,6 +25,8 @@ export interface StockRow {
    * "five days" cost the same and the contractor is standing right there.
    */
   minimumDays: number;
+  /** Days on rent before it shows as overdue (R-07). */
+  overdueDays: number;
   isActive: boolean;
   /** Availability is below zero — two devices oversold offline (§07.4). */
   isNegative: boolean;
@@ -56,6 +58,7 @@ export async function listStock(
       ratePerDay: schema.items.ratePerDay,
       replacementRate: schema.items.replacementRate,
       minimumDays: schema.items.minimumDays,
+      overdueDays: schema.items.overdueDays,
       isActive: schema.items.isActive,
     })
     .from(schema.vItemStock)

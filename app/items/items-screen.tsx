@@ -6,6 +6,7 @@ import { Button, FormError, TextInput } from '@/components/ui/field';
 import { Card, Chip, SectionTitle } from '@/components/ui/layout';
 import { Money } from '@/components/ui/money';
 import { DEFAULT_ITEM_MINIMUM_DAYS } from '@/lib/accrual';
+import { DEFAULT_ITEM_OVERDUE_DAYS } from '@/lib/validation/items';
 import { patchJson, postJson } from '@/lib/api/client';
 import type { StockRow } from '@/lib/stock/service';
 import { formatPaise, rupeesToPaise } from '@/lib/money';
@@ -64,6 +65,7 @@ function ItemRow({ item, onChange }: { item: StockRow; onChange: (item: StockRow
   );
   const [qtyOwned, setQtyOwned] = useState(String(item.qtyOwned));
   const [minimumDays, setMinimumDays] = useState(String(item.minimumDays));
+  const [overdueDays, setOverdueDays] = useState(String(item.overdueDays));
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -112,7 +114,13 @@ function ItemRow({ item, onChange }: { item: StockRow; onChange: (item: StockRow
       return;
     }
 
-    await save({ ...rates, qtyOwned: Number(qtyOwned), minimumDays: days });
+    const overdue = Number(overdueDays);
+    if (!Number.isInteger(overdue) || overdue < 1 || overdue > 365) {
+      setError('Overdue after must be a whole number of days between 1 and 365.');
+      return;
+    }
+
+    await save({ ...rates, qtyOwned: Number(qtyOwned), minimumDays: days, overdueDays: overdue });
   }
 
   return (
@@ -132,7 +140,8 @@ function ItemRow({ item, onChange }: { item: StockRow; onChange: (item: StockRow
             <p className="text-sm text-ink-2">
               <Money paise={item.ratePerDay} paiseDigits />
               /day · min{' '}
-              {item.minimumDays === 1 ? 'none' : `${item.minimumDays} days`} · replacement{' '}
+              {item.minimumDays === 1 ? 'none' : `${item.minimumDays} days`} · overdue after{' '}
+              {item.overdueDays === 1 ? '1 day' : `${item.overdueDays} days`} · replacement{' '}
               <Money paise={item.replacementRate} /> · {item.qtyOwned} owned · {item.qtyOut} out
             </p>
           </div>
@@ -176,11 +185,19 @@ function ItemRow({ item, onChange }: { item: StockRow; onChange: (item: StockRow
                 value={minimumDays}
                 onChange={(event) => setMinimumDays(event.target.value.replace(/\D/g, ''))}
               />
+              <TextInput
+                id={`overdue-${item.id}`}
+                label="Overdue after (days)"
+                inputMode="numeric"
+                value={overdueDays}
+                onChange={(event) => setOverdueDays(event.target.value.replace(/\D/g, ''))}
+              />
             </div>
 
             <p className="mb-3 text-xs text-ink-3">
-              A hire shorter than this is billed for this many days. Set it to 1 to charge only the
-              days actually held.
+              A hire shorter than the minimum is billed for the minimum. Set it to 1 to charge only
+              the days actually held. Overdue after: kept longer than this many days, the item shows
+              as overdue in the app.
             </p>
 
             <div className="flex flex-wrap gap-3">
@@ -228,6 +245,7 @@ function NewItemForm({
     replacementRate: '',
     qtyOwned: '',
     minimumDays: String(DEFAULT_ITEM_MINIMUM_DAYS),
+    overdueDays: String(DEFAULT_ITEM_OVERDUE_DAYS),
   });
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -256,12 +274,14 @@ function NewItemForm({
         unit: form.unit.trim() === '' ? 'nos' : form.unit.trim(),
         qtyOwned: Number(form.qtyOwned || 0),
         minimumDays: Number(form.minimumDays || DEFAULT_ITEM_MINIMUM_DAYS),
+        overdueDays: Number(form.overdueDays || DEFAULT_ITEM_OVERDUE_DAYS),
         ...rates,
       });
 
       onCreated({
         ...payload.item,
         minimumDays: Number(form.minimumDays || DEFAULT_ITEM_MINIMUM_DAYS),
+        overdueDays: Number(form.overdueDays || DEFAULT_ITEM_OVERDUE_DAYS),
         qtyOut: 0,
         qtyLost: 0,
         qtyAvailable: Number(form.qtyOwned || 0),
@@ -315,11 +335,17 @@ function NewItemForm({
           inputMode="numeric"
           {...field('minimumDays')}
         />
+        <TextInput
+          id="new-item-overdue"
+          label="Overdue after (days)"
+          inputMode="numeric"
+          {...field('overdueDays')}
+        />
       </div>
 
       <p className="mb-3 text-xs text-ink-3">
         A hire shorter than the minimum is billed for it. Set it to 1 to charge only the days
-        actually held.
+        actually held. Overdue after: kept longer than this many days, the item shows as overdue.
       </p>
 
       <div className="flex gap-3">

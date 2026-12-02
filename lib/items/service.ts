@@ -38,6 +38,7 @@ export async function createItem(session: StaffSession, input: CreateItemInput) 
       replacementRate: input.replacementRate,
       purchaseCost: input.purchaseCost,
       minimumDays: input.minimumDays,
+      overdueDays: input.overdueDays,
       qtyOwned: input.qtyOwned,
       sortOrder: input.sortOrder,
     })
@@ -68,6 +69,7 @@ export async function updateItem(
       ...(input.replacementRate === undefined ? {} : { replacementRate: input.replacementRate }),
       ...(input.purchaseCost === undefined ? {} : { purchaseCost: input.purchaseCost }),
       ...(input.minimumDays === undefined ? {} : { minimumDays: input.minimumDays }),
+      ...(input.overdueDays === undefined ? {} : { overdueDays: input.overdueDays }),
       ...(input.qtyOwned === undefined ? {} : { qtyOwned: input.qtyOwned }),
       ...(input.sortOrder === undefined ? {} : { sortOrder: input.sortOrder }),
       ...(input.isActive === undefined ? {} : { isActive: input.isActive }),
