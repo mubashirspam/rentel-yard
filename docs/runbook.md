@@ -264,27 +264,32 @@ set -a; . ./.env.production; set +a; pnpm db:migrate
 
 ### Migrations on deploy
 
-Vercel does not run migrations. Apply them yourself, from your machine, against
-the environment's **unpooled** URL, *before* promoting the code that needs them.
+Vercel runs them. `vercel.json` sets the build command to
+`npm run db:migrate && npm run build`, so every deploy first applies any new
+migration to **that project's own database** (its `DATABASE_URL_UNPOOLED`),
+then builds:
 
-There are only two databases, so there are only two migrate runs. The first
-happens the moment you write a migration, because your laptop already points at
-Neon `staging` — `pnpm db:migrate` locally *is* the staging migration:
+- push to `staging` → the staging project migrates Neon `staging`, then builds;
+- push to `main` → the production project migrates Neon `main`, then builds;
+- a `dev` preview (if enabled) uses the staging strings, so it migrates staging.
+
+If a migration fails, the build fails and the previous deploy stays live, so new
+code never runs against an old database. Check the build log for the
+`drizzle-kit migrate` lines if a deploy goes red.
+
+Each project needs `DATABASE_URL_UNPOOLED` in its Environment Variables (the
+direct string, not `-pooler`); Vercel exposes them to the build step by default.
+
+You can still run one by hand, e.g. to try a migration on staging before
+pushing:
 
 ```bash
-pnpm db:migrate                                  # local = Neon staging
-git checkout staging && git merge --ff-only dev && git push
-```
-
-Then the yard, with the Neon `main` string:
-
-```bash
+pnpm db:migrate                                              # local = Neon staging
 DATABASE_URL_UNPOOLED='<production direct string>' pnpm db:migrate
-git checkout main && git merge --ff-only staging && git push
 ```
 
 Every migration so far is additive (new columns with defaults), so applying
-before deploying is safe: the old code ignores the new columns. Keep it that
+before the new code goes live is safe: the old code ignores the new columns. Keep it that
 way — a migration that drops or renames a column needs the two-step dance
 (deploy code that tolerates both shapes, then migrate) and should be discussed
 before it is written.

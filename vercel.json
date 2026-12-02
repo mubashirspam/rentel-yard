@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"],
-  "installCommand": "npx --yes pnpm@11.10.0 install --frozen-lockfile"
+  "regions": [
+    "sin1"
+  ],
+  "installCommand": "npx --yes pnpm@11.10.0 install --frozen-lockfile",
+  "buildCommand": "npm run db:migrate && npm run build"
 }
