@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 
+import { CATEGORY_LABEL } from '@/lib/bills/display';
 import type { LedgerEntry } from '@/lib/accounts/service';
 import { newClientUuid, postJson } from '@/lib/api/client';
 import { formatDay, formatWhen, MOVEMENT_LABEL } from '@/lib/format';
@@ -199,8 +200,12 @@ function AdjustmentRow({ entry }: { entry: Extract<LedgerEntry, { kind: 'adjustm
     <div>
       <div className="flex items-baseline justify-between gap-3">
         <span className="font-medium">
-          {entry.adjustmentKind === 'charge' ? 'Charge' : 'Credit'} ·{' '}
-          <Money paise={entry.amount} />
+          {entry.category
+            ? CATEGORY_LABEL[entry.category]
+            : entry.adjustmentKind === 'charge'
+              ? 'Charge'
+              : 'Credit'}{' '}
+          · <Money paise={entry.adjustmentKind === 'credit' ? -entry.amount : entry.amount} />
         </span>
         <span className="shrink-0 text-sm text-ink-2">{formatDay(entry.movedAt)}</span>
       </div>

@@ -57,9 +57,19 @@ export interface BillLineDraft {
    */
   rawDays: number;
   ratePerDay: number;
-  /** Paise, rounded once per `config.rounding`. */
+  /**
+   * Paise, rounded once per `config.rounding`, for the full `days`. A days cut
+   * does not change it: the cut is a credit beside it (see `cutAmount`).
+   */
   amount: number;
+  /** Days taken off this line when the bill was issued ("cutting", D73). */
+  daysCut?: number;
+  /** Paise the cut takes off `amount`. `amount − cutAmount` is what is charged. */
+  cutAmount?: number;
 }
+
+/** See `adjustments.category`. Null or absent is a general charge or credit. */
+export type BillAdjustmentCategory = 'transport_issue' | 'transport_return' | 'expense' | 'days_cut';
 
 export interface BillAdjustmentDraft {
   id: string;
@@ -67,6 +77,15 @@ export interface BillAdjustmentDraft {
   amount: number;
   reason: string;
   appliedOn: IsoDate;
+  category?: BillAdjustmentCategory | null;
+}
+
+/** One rent line's days cut, as the admin asked for it. */
+export interface DaysCut {
+  lotId: string;
+  /** The slice's return day, or `null` for units still out. */
+  to: IsoDate | null;
+  days: number;
 }
 
 /**
@@ -89,8 +108,16 @@ export interface BillDraft {
   adjustments: BillAdjustmentDraft[];
   rentTotal: number;
   damageTotal: number;
+  /** Every charge, transport and expenses included. */
   chargesTotal: number;
+  /** Every credit, the days cut and the discount included. */
   creditsTotal: number;
+  /** Part of `chargesTotal`: transport out and back (D73). */
+  transportTotal: number;
+  /** Part of `chargesTotal`: other expenses — loading, labour (D73). */
+  expensesTotal: number;
+  /** Part of `creditsTotal`: rent taken off by cutting days (D73). */
+  daysCutTotal: number;
   /** rent + damages + charges − credits. Payments are settled separately. */
   grandTotal: number;
   /** Rent this account has already been billed for, before this period. */
@@ -149,6 +176,15 @@ export interface BuildBillDraftInput {
    * actually charged.
    */
   previousOpenDays?: Readonly<Record<string, number>>;
+  /**
+   * Ids of adjustments already frozen into an earlier bill on this account.
+   *
+   * When given, a bill takes every adjustment dated up to `periodTo` that no
+   * bill has taken yet — so a transport charge written up after its period was
+   * billed lands on the next bill instead of on none. Without it, only
+   * adjustments dated inside the period are taken, as before.
+   */
+  billedAdjustmentIds?: ReadonlySet<string>;
 }
 
 export function buildBillDraft(input: BuildBillDraftInput): BillDraft {
@@ -214,18 +250,20 @@ export function buildBillDraft(input: BuildBillDraftInput): BillDraft {
     .filter((line) => !billedDamage.has(line.movementId))
     .map((line) => ({ ...line, itemName: itemNames[line.itemId] ?? 'Unknown item' }));
 
-  const adjustments = input.adjustments.filter(
-    (adjustment) => adjustment.appliedOn >= periodFrom && adjustment.appliedOn <= periodTo,
-  );
+  const billed = input.billedAdjustmentIds;
+  const adjustments = input.adjustments
+    .filter((adjustment) =>
+      adjustment.appliedOn > periodTo
+        ? false
+        : billed
+          ? !billed.has(adjustment.id)
+          : adjustment.appliedOn >= periodFrom,
+    )
+    .map((adjustment) => ({ ...adjustment, category: adjustment.category ?? null }));
 
   const rentTotal = sum(lines.map((line) => line.amount));
   const damageTotal = sum(damageLines.map((line) => line.amount));
-  const chargesTotal = sum(
-    adjustments.filter((a) => a.kind === 'charge').map((a) => a.amount),
-  );
-  const creditsTotal = sum(
-    adjustments.filter((a) => a.kind === 'credit').map((a) => a.amount),
-  );
+  const totals = adjustmentTotals(adjustments);
 
   return {
     scope,
@@ -236,9 +274,8 @@ export function buildBillDraft(input: BuildBillDraftInput): BillDraft {
     adjustments,
     rentTotal,
     damageTotal,
-    chargesTotal,
-    creditsTotal,
-    grandTotal: rentTotal + damageTotal + chargesTotal - creditsTotal,
+    ...totals,
+    grandTotal: rentTotal + damageTotal + totals.chargesTotal - totals.creditsTotal,
     billedEarlier: prior?.rentTotal ?? 0,
     openDaysBilledByLot,
     accruedToDate: current.rentTotal,
@@ -267,6 +304,109 @@ export function defaultBillPeriod(input: {
     // A period that would end before it starts means the last bill already ran
     // to today; offer the single day rather than an inverted range.
     periodTo: input.today < periodFrom ? periodFrom : input.today,
+  };
+}
+
+/** Stand-in id for the days-cut credit on a preview, before it is saved. */
+export const PENDING_DAYS_CUT_ID = 'pending-days-cut';
+
+/**
+ * Take days off rent lines ("cutting", D73): a line out 15 days is billed for
+ * 12 with three cut.
+ *
+ * The line keeps its full days and amount, and records the cut beside them;
+ * the money comes off as one `days_cut` credit dated on the bill's last day.
+ * That way the account balance — which is accrued rent less credits — drops by
+ * exactly what the bill does, and the next bill's arithmetic, which subtracts
+ * what had *accrued*, is untouched: cut days are forgiven, not deferred.
+ *
+ * A cut naming a line the draft does not have, or more days than the line
+ * charges, is refused rather than quietly ignored — the admin was looking at a
+ * different figure from the one about to be issued.
+ */
+export function applyDaysCut(
+  draft: BillDraft,
+  cuts: readonly DaysCut[],
+  config: BillingConfig,
+  appliedOn: IsoDate,
+): BillDraft {
+  const wanted = cuts.filter((cut) => cut.days > 0);
+  if (wanted.length === 0) return draft;
+
+  const byKey = new Map<string, number>();
+  for (const cut of wanted) {
+    const key = lineKey(cut.lotId, cut.to);
+    byKey.set(key, (byKey.get(key) ?? 0) + cut.days);
+  }
+
+  const used = new Set<string>();
+  const lines = draft.lines.map((line) => {
+    const key = lineKey(line.lotId, line.to);
+    const days = byKey.get(key);
+    if (days === undefined || used.has(key)) return line;
+    used.add(key);
+    if (days > line.days) {
+      throw new DaysCutError(
+        `${line.itemName} is billed for ${line.days} ${line.days === 1 ? 'day' : 'days'} on this bill; ${days} cannot be cut.`,
+      );
+    }
+    const net = roundLineTotal(line.qty * (line.days - days) * line.ratePerDay, config.rounding);
+    return { ...line, daysCut: days, cutAmount: line.amount - net };
+  });
+
+  const missing = [...byKey.keys()].filter((key) => !used.has(key));
+  if (missing.length > 0) {
+    throw new DaysCutError('A line to cut days from is no longer on this bill. Check the bill again.');
+  }
+
+  const cutTotal = sum(lines.map((line) => line.cutAmount ?? 0));
+  if (cutTotal === 0) return { ...draft, lines };
+
+  const totalDays = sum(lines.map((line) => line.daysCut ?? 0));
+  const adjustments: BillAdjustmentDraft[] = [
+    ...draft.adjustments,
+    {
+      id: PENDING_DAYS_CUT_ID,
+      kind: 'credit',
+      amount: cutTotal,
+      reason: `Days cut (${totalDays} ${totalDays === 1 ? 'day' : 'days'})`,
+      appliedOn,
+      category: 'days_cut',
+    },
+  ];
+  const totals = adjustmentTotals(adjustments);
+
+  return {
+    ...draft,
+    lines,
+    adjustments,
+    ...totals,
+    grandTotal: draft.rentTotal + draft.damageTotal + totals.chargesTotal - totals.creditsTotal,
+  };
+}
+
+/** Refused days cut. The service turns it into a ledger error. */
+export class DaysCutError extends Error {}
+
+/** The same rent line, across preview and issue. */
+function lineKey(lotId: string, to: IsoDate | null): string {
+  return `${lotId}|${to ?? 'open'}`;
+}
+
+/** Charges and credits, with the D73 categories broken out. */
+export function adjustmentTotals(adjustments: readonly BillAdjustmentDraft[]) {
+  const charges = adjustments.filter((a) => a.kind === 'charge');
+  const credits = adjustments.filter((a) => a.kind === 'credit');
+  return {
+    chargesTotal: sum(charges.map((a) => a.amount)),
+    creditsTotal: sum(credits.map((a) => a.amount)),
+    transportTotal: sum(
+      charges
+        .filter((a) => a.category === 'transport_issue' || a.category === 'transport_return')
+        .map((a) => a.amount),
+    ),
+    expensesTotal: sum(charges.filter((a) => a.category === 'expense').map((a) => a.amount)),
+    daysCutTotal: sum(credits.filter((a) => a.category === 'days_cut').map((a) => a.amount)),
   };
 }
 

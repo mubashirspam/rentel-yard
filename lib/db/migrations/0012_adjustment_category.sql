@@ -1,0 +1,2 @@
+ALTER TABLE "adjustments" ADD COLUMN "category" text;--> statement-breakpoint
+ALTER TABLE "adjustments" ADD CONSTRAINT "adjustments_category_check" CHECK ("adjustments"."category" is null or "adjustments"."category" in ('transport_issue', 'transport_return', 'expense', 'days_cut'));

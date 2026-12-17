@@ -12,6 +12,7 @@ import type { BillPayInfo } from './pay-info';
 import { PayBlock } from './pdf';
 import { PDF_FONT, pinFontTags, registerPdfFonts } from './pdf-fonts';
 import type { CustomerStatement } from './statement';
+import { adjustmentText, daysText, netAmount } from './display';
 
 const INK = '#15181c';
 const MUTED = '#4a545e';
@@ -243,11 +244,11 @@ function BillSection({ bill, number }: { bill: CustomerStatement['bills'][number
           <Text style={[{ flex: 0.8 }, s.right]}>{line.qty}</Text>
           <Text style={[{ flex: 1.2 }, s.right]}>{formatDay(line.from)}</Text>
           <Text style={[{ flex: 1.2 }, s.right]}>{line.to ? formatDay(line.to) : '(open)'}</Text>
-          <Text style={[{ flex: 0.8 }, s.right]}>{line.days}</Text>
+          <Text style={[{ flex: 0.8 }, s.right]}>{daysText(line)}</Text>
           <Text style={[{ flex: 1.1 }, s.right]}>
             {formatPaise(line.ratePerDay, { paiseDigits: true })}
           </Text>
-          <Text style={[{ flex: 1.3 }, s.right]}>{formatPaise(line.amount)}</Text>
+          <Text style={[{ flex: 1.3 }, s.right]}>{formatPaise(netAmount(line))}</Text>
         </View>
       ))}
       {damageLines.map((line) => (
@@ -259,10 +260,13 @@ function BillSection({ bill, number }: { bill: CustomerStatement['bills'][number
           <Text style={[{ flex: 1.3 }, s.right]}>{formatPaise(line.amount)}</Text>
         </View>
       ))}
-      {adjustments.map((adjustment) => (
+      {adjustments
+        .filter((adjustment) => adjustment.category !== 'days_cut')
+        .map((adjustment) => (
         <View key={adjustment.id} style={s.line}>
           <Text style={{ flex: 8.1 }}>
-            {adjustment.reason} ({adjustment.kind})
+            {adjustmentText(adjustment)} · {formatDay(adjustment.appliedOn)}
+            {adjustment.category ? '' : ` (${adjustment.kind})`}
           </Text>
           <Text style={[{ flex: 1.3 }, s.right]}>
             {adjustment.kind === 'credit' ? '−' : ''}

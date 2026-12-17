@@ -24,7 +24,7 @@ import type { StaffSession } from '../auth/guard';
 import { syncAllocations } from '../bills/service';
 import { db, schema, withTransaction } from '../db/client';
 import { ERROR_CODES, LedgerError } from '../errors';
-import type { AddAdjustmentInput, RecordPaymentInput } from '../validation/money';
+import { CATEGORY_DEFAULT_REASON, type AddAdjustmentInput, type RecordPaymentInput } from '../validation/money';
 
 export interface PaymentRecord {
   id: string;
@@ -152,6 +152,9 @@ export async function listPayments(
 /**
  * A charge or credit outside the rent calculation — transport, a negotiated
  * write-off, a correction to a bill that can no longer be edited (§09).
+ *
+ * Transport out, transport back and other expenses carry a category (D73) and
+ * print in their own sections of the bill.
  */
 export async function addAdjustment(
   session: StaffSession,
@@ -174,7 +177,8 @@ export async function addAdjustment(
       accountId: input.accountId,
       kind: input.kind,
       amount: input.amount,
-      reason: input.reason,
+      category: input.category ?? null,
+      reason: input.reason?.trim() || (input.category ? CATEGORY_DEFAULT_REASON[input.category] : ''),
       appliedOn: input.appliedOn,
       clientUuid: input.clientUuid,
       createdBy: session.userId,

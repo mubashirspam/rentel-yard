@@ -23,6 +23,7 @@ import { formatDay, formatDayFull } from '../format';
 import { formatPaise } from '../money';
 import type { BillPayInfo } from './pay-info';
 import { PDF_FONT, pinFontTags, registerPdfFonts } from './pdf-fonts';
+import { ADJUSTMENT_SECTIONS, adjustmentText, billedDays, daysText, displayTotals, netAmount } from './display';
 import type { BillDetail } from './service';
 
 export type BillFormat = 'a4' | 'thermal';
@@ -209,10 +210,15 @@ function RentTable({ bill, thermal }: { bill: BillDetail; thermal: boolean }) {
             <Text>{line.itemName}</Text>
             <View style={styles.row}>
               <Text style={{ flex: 2 }}>
-                {line.qty} × {line.days}d @ {formatPaise(line.ratePerDay, { paiseDigits: true })}
+                {line.qty} × {billedDays(line)}d @ {formatPaise(line.ratePerDay, { paiseDigits: true })}
               </Text>
-              <Text style={styles.amount}>{formatPaise(line.amount)}</Text>
+              <Text style={styles.amount}>{formatPaise(netAmount(line))}</Text>
             </View>
+            {(line.daysCut ?? 0) > 0 && (
+              <Text style={styles.minimumNote}>
+                {line.days}d out, {line.daysCut}d cut
+              </Text>
+            )}
             {atMinimum && (
               <Text style={styles.minimumNote}>
                 {line.minimumDays}-day minimum ({line.rawDays}d held)
@@ -231,11 +237,11 @@ function RentTable({ bill, thermal }: { bill: BillDetail; thermal: boolean }) {
             <Text style={styles.date}>{formatDay(line.from)}</Text>
             <Text style={styles.date}>{line.to ? formatDay(line.to) : '(open)'}</Text>
             <Text style={styles.days}>
-              {line.days}
+              {daysText(line)}
               {atMinimum ? '*' : ''}
             </Text>
             <Text style={styles.rate}>{formatPaise(line.ratePerDay, { paiseDigits: true })}</Text>
-            <Text style={styles.amount}>{formatPaise(line.amount)}</Text>
+            <Text style={styles.amount}>{formatPaise(netAmount(line))}</Text>
           </View>
         );
       })}
@@ -260,28 +266,44 @@ function RentTable({ bill, thermal }: { bill: BillDetail; thermal: boolean }) {
         </View>
       ))}
 
-      {bill.frozen.adjustments.map((adjustment) => (
-        <View key={adjustment.id} style={styles.lineRow}>
-          <Text style={{ flex: 4 }}>
-            {adjustment.reason} ({adjustment.kind})
-          </Text>
-          <Text style={styles.amount}>
-            {adjustment.kind === 'credit' ? '−' : ''}
-            {formatPaise(adjustment.amount)}
-          </Text>
-        </View>
-      ))}
+      {ADJUSTMENT_SECTIONS.map(({ title, pick }) => {
+        const rows = bill.frozen.adjustments.filter(pick);
+        if (rows.length === 0) return null;
+        return (
+          <View key={title} style={{ marginTop: 6 }}>
+            <Text style={{ fontWeight: 700 }}>{title}</Text>
+            {rows.map((adjustment) => (
+              <View key={adjustment.id} style={styles.lineRow}>
+                <Text style={{ flex: 4 }}>
+                  {adjustmentText(adjustment)} · {formatDay(adjustment.appliedOn)}
+                  {adjustment.category ? '' : ` (${adjustment.kind})`}
+                </Text>
+                <Text style={styles.amount}>
+                  {adjustment.kind === 'credit' ? '−' : ''}
+                  {formatPaise(adjustment.amount)}
+                </Text>
+              </View>
+            ))}
+          </View>
+        );
+      })}
     </View>
   );
 }
 
 function Totals({ bill }: { bill: BillDetail }) {
+  // The days cut is already taken off the rent line above, so it is not a
+  // second credit here; transport and expenses have lines of their own.
+  const { otherCharges, otherCredits } = displayTotals(bill);
+
   return (
     <View>
-      <TotalLine label="Rent" value={bill.rentTotal} />
+      <TotalLine label="Rent" value={bill.rentTotal - bill.daysCutTotal} />
       {bill.damageTotal > 0 && <TotalLine label="Damages" value={bill.damageTotal} />}
-      {bill.chargesTotal > 0 && <TotalLine label="Charges" value={bill.chargesTotal} />}
-      {bill.creditsTotal > 0 && <TotalLine label="Credits" value={-bill.creditsTotal} />}
+      {bill.transportTotal > 0 && <TotalLine label="Transport" value={bill.transportTotal} />}
+      {bill.expensesTotal > 0 && <TotalLine label="Other expenses" value={bill.expensesTotal} />}
+      {otherCharges > 0 && <TotalLine label="Charges" value={otherCharges} />}
+      {otherCredits > 0 && <TotalLine label="Credits" value={-otherCredits} />}
 
       <View style={[styles.totalRow, styles.rule]}>
         <Text style={[styles.totalLabel, styles.grand]}>Total</Text>

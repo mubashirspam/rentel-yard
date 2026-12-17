@@ -139,6 +139,7 @@ export async function loadAdjustments(db: Database, accountId: string) {
       kind: schema.adjustments.kind,
       amount: schema.adjustments.amount,
       reason: schema.adjustments.reason,
+      category: schema.adjustments.category,
       appliedOn: schema.adjustments.appliedOn,
     })
     .from(schema.adjustments)
@@ -215,6 +216,7 @@ export async function loadLedgers(
         kind: schema.adjustments.kind,
         amount: schema.adjustments.amount,
         reason: schema.adjustments.reason,
+        category: schema.adjustments.category,
         appliedOn: schema.adjustments.appliedOn,
       })
       .from(schema.adjustments)

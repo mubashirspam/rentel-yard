@@ -4,6 +4,13 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 
 import { getJson, newClientUuid, postJson } from '@/lib/api/client';
+import {
+  ADJUSTMENT_SECTIONS,
+  adjustmentText,
+  billedDays,
+  displayTotals,
+  netAmount,
+} from '@/lib/bills/display';
 import type { BillPreview } from '@/lib/bills/service';
 import { formatDay, formatDayFull, formatDays } from '@/lib/format';
 import { rupeesToPaise } from '@/lib/money';
@@ -40,14 +47,31 @@ export function BillPreviewScreen({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  /** Days cut per rent line ("cutting", D73), keyed by `lineKey`. */
+  const [cuts, setCuts] = useState<Record<string, number>>({});
+
+  const cutList = (from: Record<string, number>) =>
+    Object.entries(from)
+      .filter(([, days]) => days > 0)
+      .map(([key, days]) => {
+        const [lotId, to] = key.split('|');
+        return { lotId, to: to === 'open' ? null : to, days };
+      });
 
   const refresh = useCallback(
-    async (from: string, to: string, billScope: 'all' | 'returned' = 'all') => {
+    async (
+      from: string,
+      to: string,
+      billScope: 'all' | 'returned' = 'all',
+      daysCut: Array<{ lotId: string; to: string | null; days: number }> = [],
+    ) => {
       setLoading(true);
       setError(undefined);
       try {
+        const cutParam =
+          daysCut.length > 0 ? `&daysCut=${encodeURIComponent(JSON.stringify(daysCut))}` : '';
         const payload = await getJson<{ preview: BillPreview }>(
-          `/api/bills?accountId=${accountId}&periodFrom=${from}&periodTo=${to}&scope=${billScope}`,
+          `/api/bills?accountId=${accountId}&periodFrom=${from}&periodTo=${to}&scope=${billScope}${cutParam}`,
         );
         setPreview(payload.preview);
       } catch (failure) {
@@ -69,6 +93,12 @@ export function BillPreviewScreen({
     return () => clearTimeout(timer);
   }, [periodFrom, periodTo, scope, preview.periodFrom, preview.periodTo, refresh]);
 
+  function setCut(key: string, days: number) {
+    const next = { ...cuts, [key]: days };
+    setCuts(next);
+    void refresh(periodFrom, periodTo, scope, cutList(next));
+  }
+
   async function issue() {
     setBusy(true);
     setError(undefined);
@@ -80,6 +110,7 @@ export function BillPreviewScreen({
         periodTo,
         scope,
         dueOn: dueOn === '' ? null : dueOn,
+        daysCut: cutList(cuts),
       });
       router.push(`/bills/${payload.bill.id}`);
       router.refresh();
@@ -88,6 +119,8 @@ export function BillPreviewScreen({
       setBusy(false);
     }
   }
+
+  const totals = displayTotals(preview);
 
   const empty =
     preview.lines.length === 0 &&
@@ -120,6 +153,7 @@ export function BillPreviewScreen({
           onSelect={(index) => {
             const next = index === 0 ? 'returned' : 'all';
             setScope(next);
+            setCuts({});
             void refresh(periodFrom, periodTo, next);
           }}
         />
@@ -148,7 +182,11 @@ export function BillPreviewScreen({
           value={periodTo}
           min={periodFrom}
           max={today}
-          onChange={(event) => setPeriodTo(event.target.value)}
+          onChange={(event) => {
+            // A new period means new lines; cuts made against the old ones go.
+            setCuts({});
+            setPeriodTo(event.target.value);
+          }}
         />
       </div>
 
@@ -196,6 +234,7 @@ export function BillPreviewScreen({
                 <th className="px-2 py-2 text-right font-semibold">From</th>
                 <th className="px-2 py-2 text-right font-semibold">To</th>
                 <th className="px-2 py-2 text-right font-semibold">Days</th>
+                <th className="px-2 py-2 text-right font-semibold">Cut</th>
                 <th className="px-2 py-2 text-right font-semibold">Rate</th>
                 <th className="px-3 py-2 text-right font-semibold">Amount</th>
               </tr>
@@ -223,12 +262,33 @@ export function BillPreviewScreen({
                   <td className="px-2 py-2 text-right tabular">
                     {line.to ? formatDay(line.to) : '(open)'}
                   </td>
-                  <td className="px-2 py-2 text-right tabular">{line.days}</td>
+                  <td className="px-2 py-2 text-right tabular">
+                    {line.days}
+                    {(line.daysCut ?? 0) > 0 && (
+                      <span className="block text-xs text-green">bill {billedDays(line)}</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-2 text-right">
+                    <input
+                      aria-label={`Days to cut from ${line.itemName}`}
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={line.days}
+                      className="w-14 rounded-md border border-rule bg-card px-1.5 py-1 text-right tabular"
+                      value={cuts[`${line.lotId}|${line.to ?? 'open'}`] || ''}
+                      placeholder="0"
+                      onChange={(event) => {
+                        const days = Math.max(0, Math.min(line.days, Number(event.target.value) || 0));
+                        setCut(`${line.lotId}|${line.to ?? 'open'}`, days);
+                      }}
+                    />
+                  </td>
                   <td className="px-2 py-2 text-right tabular">
                     <Money paise={line.ratePerDay} paiseDigits symbol={false} />
                   </td>
                   <td className="px-3 py-2 text-right">
-                    <Money paise={line.amount} />
+                    <Money paise={netAmount(line)} />
                   </td>
                 </tr>
               ))}
@@ -260,17 +320,18 @@ export function BillPreviewScreen({
       <AdjustmentsRow
         accountId={accountId}
         adjustments={preview.adjustments}
-        periodFrom={periodFrom}
         periodTo={periodTo}
         today={today}
-        onAdded={() => void refresh(periodFrom, periodTo)}
+        onAdded={() => void refresh(periodFrom, periodTo, scope, cutList(cuts))}
       />
 
       <div className="sticky bottom-16 mt-4 rounded-2xl border border-rule bg-card p-4">
         <dl className="mb-3 grid grid-cols-2 gap-y-1 text-sm">
-          <dt className="text-ink-2">Rent</dt>
+          <dt className="text-ink-2">
+            Rent{preview.daysCutTotal > 0 ? ' (after days cut)' : ''}
+          </dt>
           <dd className="text-right">
-            <Money paise={preview.rentTotal} />
+            <Money paise={totals.rent} />
           </dd>
           {preview.damageTotal > 0 && (
             <>
@@ -280,19 +341,35 @@ export function BillPreviewScreen({
               </dd>
             </>
           )}
-          {preview.chargesTotal > 0 && (
+          {totals.transport > 0 && (
             <>
-              <dt className="text-ink-2">Charges</dt>
+              <dt className="text-ink-2">Transport</dt>
               <dd className="text-right">
-                <Money paise={preview.chargesTotal} />
+                <Money paise={totals.transport} />
               </dd>
             </>
           )}
-          {preview.creditsTotal > 0 && (
+          {totals.expenses > 0 && (
+            <>
+              <dt className="text-ink-2">Other expenses</dt>
+              <dd className="text-right">
+                <Money paise={totals.expenses} />
+              </dd>
+            </>
+          )}
+          {totals.otherCharges > 0 && (
+            <>
+              <dt className="text-ink-2">Charges</dt>
+              <dd className="text-right">
+                <Money paise={totals.otherCharges} />
+              </dd>
+            </>
+          )}
+          {totals.otherCredits > 0 && (
             <>
               <dt className="text-ink-2">Credits</dt>
               <dd className="text-right">
-                <Money paise={-preview.creditsTotal} />
+                <Money paise={-totals.otherCredits} />
               </dd>
             </>
           )}
@@ -324,24 +401,25 @@ export function BillPreviewScreen({
   );
 }
 
+/** What the admin is adding: a D73 category, or a general charge or credit. */
+type AdjustmentChoice = 'transport_issue' | 'transport_return' | 'expense' | 'charge' | 'credit';
+
 /** §09's "editable adjustments row" — transport, a write-off, a correction. */
 function AdjustmentsRow({
   accountId,
   adjustments,
-  periodFrom,
   periodTo,
   today,
   onAdded,
 }: {
   accountId: string;
   adjustments: BillPreview['adjustments'];
-  periodFrom: string;
   periodTo: string;
   today: string;
   onAdded: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<'charge' | 'credit'>('charge');
+  const [kind, setKind] = useState<AdjustmentChoice>('transport_issue');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
   const [appliedOn, setAppliedOn] = useState(periodTo > today ? today : periodTo);
@@ -363,11 +441,13 @@ function AdjustmentsRow({
     }
 
     try {
+      const category = kind === 'charge' || kind === 'credit' ? null : kind;
       await postJson('/api/adjustments', {
         accountId,
-        kind,
+        kind: kind === 'credit' ? 'credit' : 'charge',
+        category,
         amount: paise,
-        reason,
+        reason: reason.trim() === '' ? null : reason,
         appliedOn,
         clientUuid: newClientUuid(),
       });
@@ -387,20 +467,37 @@ function AdjustmentsRow({
       {adjustments.length === 0 ? (
         <p className="text-sm text-ink-2">Nothing added for this period.</p>
       ) : (
-        <ul className="mb-3 divide-y divide-rule">
-          {adjustments.map((adjustment) => (
-            <li key={adjustment.id} className="flex justify-between gap-3 py-2 text-sm">
-              <span>
-                {adjustment.reason}{' '}
-                <Chip tone={adjustment.kind === 'credit' ? 'green' : 'neutral'}>
-                  {adjustment.kind}
-                </Chip>
-                <span className="block text-xs text-ink-3">{formatDay(adjustment.appliedOn)}</span>
-              </span>
-              <Money paise={adjustment.kind === 'credit' ? -adjustment.amount : adjustment.amount} />
-            </li>
-          ))}
-        </ul>
+        <div className="mb-3">
+          {ADJUSTMENT_SECTIONS.map(({ title, pick }) => {
+            const rows = adjustments.filter(pick);
+            if (rows.length === 0) return null;
+            return (
+              <div key={title}>
+                <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink-2">{title}</p>
+                <ul className="divide-y divide-rule">
+                  {rows.map((adjustment) => (
+                    <li key={adjustment.id} className="flex justify-between gap-3 py-2 text-sm">
+                      <span>
+                        {adjustmentText(adjustment)}{' '}
+                        {!adjustment.category && (
+                          <Chip tone={adjustment.kind === 'credit' ? 'green' : 'neutral'}>
+                            {adjustment.kind}
+                          </Chip>
+                        )}
+                        <span className="block text-xs text-ink-3">
+                          {formatDay(adjustment.appliedOn)}
+                        </span>
+                      </span>
+                      <Money
+                        paise={adjustment.kind === 'credit' ? -adjustment.amount : adjustment.amount}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
       )}
 
       <FormError>{error}</FormError>
@@ -412,9 +509,12 @@ function AdjustmentsRow({
               id="adjustment-kind"
               label="Kind"
               value={kind}
-              onChange={(event) => setKind(event.target.value as 'charge' | 'credit')}
+              onChange={(event) => setKind(event.target.value as AdjustmentChoice)}
             >
-              <option value="charge">Charge — transport, labour, penalty</option>
+              <option value="transport_issue">Transport — issue (lorry out)</option>
+              <option value="transport_return">Transport — return (lorry back)</option>
+              <option value="expense">Other expense — loading, labour</option>
+              <option value="charge">Other charge — penalty, anything else</option>
               <option value="credit">Credit — discount, correction, write-off</option>
             </Select>
             <TextInput
@@ -427,16 +527,19 @@ function AdjustmentsRow({
             />
             <TextInput
               id="adjustment-reason"
-              label="Reason (printed on the bill)"
-              required
+              label={
+                kind === 'charge' || kind === 'credit'
+                  ? 'Reason (printed on the bill)'
+                  : 'Note (optional, printed on the bill)'
+              }
+              required={kind === 'charge' || kind === 'credit'}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
             />
             <TextInput
               id="adjustment-date"
-              label="Applied on"
+              label={kind.startsWith('transport') ? 'Date the lorry ran' : 'Date'}
               type="date"
-              min={periodFrom}
               max={today}
               value={appliedOn}
               onChange={(event) => setAppliedOn(event.target.value)}
@@ -444,8 +547,13 @@ function AdjustmentsRow({
           </div>
 
           <div className="flex gap-3">
-            <Button type="submit" disabled={busy || !amount.trim() || !reason.trim()}>
-              {busy ? 'Adding…' : 'Add adjustment'}
+            <Button
+              type="submit"
+              disabled={
+                busy || !amount.trim() || ((kind === 'charge' || kind === 'credit') && !reason.trim())
+              }
+            >
+              {busy ? 'Adding…' : 'Add'}
             </Button>
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
               Cancel
@@ -454,7 +562,7 @@ function AdjustmentsRow({
         </form>
       ) : (
         <Button variant="secondary" onClick={() => setOpen(true)}>
-          Add an adjustment
+          Add transport, expense or adjustment
         </Button>
       )}
     </Card>

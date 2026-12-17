@@ -36,12 +36,42 @@ const scopeWithDefault = billScope.default('returned');
  */
 const billDiscount = paise.nonnegative('A discount cannot be negative.').optional();
 
+/**
+ * Days taken off one rent line ("cutting", D73): the line is identified by its
+ * lot and the day that slice came back (`null` while still out). The cut is
+ * recorded as a credit, so the account balance comes down with the bill.
+ */
+export const daysCutSchema = z.object({
+  lotId: z.string().trim().min(1).max(80),
+  to: isoDate.nullable(),
+  days: z.number().int().positive('Cut at least one day.'),
+});
+
+export type DaysCutInput = z.infer<typeof daysCutSchema>;
+
+const daysCutList = z.array(daysCutSchema).max(200).optional();
+
+/** The preview takes the cuts as one JSON query parameter. */
+const daysCutQuery = z
+  .string()
+  .optional()
+  .transform((raw, ctx) => {
+    if (!raw) return undefined;
+    try {
+      return z.array(daysCutSchema).max(200).parse(JSON.parse(raw));
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'The days cut could not be read.' });
+      return z.NEVER;
+    }
+  });
+
 export const previewBillSchema = z.object({
   accountId: uuid,
   periodFrom: isoDate.optional(),
   periodTo: isoDate.optional(),
   scope: scopeWithDefault,
   discount: z.coerce.number().int().nonnegative('A discount cannot be negative.').optional(),
+  daysCut: daysCutQuery,
 });
 
 export const issueBillSchema = z
@@ -56,6 +86,8 @@ export const issueBillSchema = z
     discount: billDiscount,
     /** Reason printed on the credit line. Defaults to "Discount". */
     discountReason: shortText.optional().nullable(),
+    /** Days taken off rent lines. See `daysCutSchema`. */
+    daysCut: daysCutList,
   })
   .refine((bill) => bill.periodFrom <= bill.periodTo, {
     message: 'The period ends before it starts.',
@@ -95,14 +127,42 @@ export const recordPaymentSchema = z.object({
 
 export type RecordPaymentInput = z.infer<typeof recordPaymentSchema>;
 
-export const addAdjustmentSchema = z.object({
-  accountId: uuid,
-  kind: z.enum(['charge', 'credit']),
-  amount: positivePaise,
-  /** Required: an adjustment with no reason is an argument waiting to happen. */
-  reason: shortText,
-  appliedOn: isoDate,
-  clientUuid,
-});
+/** Categories staff can pick. `days_cut` is written only by issuing a bill. */
+export const STAFF_ADJUSTMENT_CATEGORIES = ['transport_issue', 'transport_return', 'expense'] as const;
+
+/** Printed when the admin leaves the reason blank on a categorised charge. */
+export const CATEGORY_DEFAULT_REASON: Record<(typeof STAFF_ADJUSTMENT_CATEGORIES)[number], string> = {
+  transport_issue: 'Transport — issue',
+  transport_return: 'Transport — return',
+  expense: 'Other expense',
+};
+
+export const addAdjustmentSchema = z
+  .object({
+    accountId: uuid,
+    kind: z.enum(['charge', 'credit']),
+    amount: positivePaise,
+    /**
+     * Transport out, transport back, or another expense — each prints in its
+     * own section of the bill. Absent or null is a general charge or credit.
+     */
+    category: z.enum(STAFF_ADJUSTMENT_CATEGORIES).optional().nullable(),
+    /**
+     * Required for a general adjustment: one with no reason is an argument
+     * waiting to happen. A categorised one already says what it is, so the
+     * category's name stands in when this is blank.
+     */
+    reason: z.string().trim().max(200).optional().nullable(),
+    appliedOn: isoDate,
+    clientUuid,
+  })
+  .refine((a) => !a.category || a.kind === 'charge', {
+    message: 'Transport and expenses are charges.',
+    path: ['kind'],
+  })
+  .refine((a) => Boolean(a.category) || Boolean(a.reason && a.reason.length > 0), {
+    message: 'Give a reason — it is printed on the bill.',
+    path: ['reason'],
+  });
 
 export type AddAdjustmentInput = z.infer<typeof addAdjustmentSchema>;

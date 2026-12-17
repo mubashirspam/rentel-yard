@@ -1091,3 +1091,35 @@ before anything is returned or billed.
 - All of these need a connection. They are rare, and the server must check
   returns, bills and payments that a device may not have. The Flutter app
   also refuses while it has unsent work for that site or customer.
+
+### D73. Transport, other expenses, and cutting days off a bill
+
+Owner request: record the transport amount with its date, separately for the
+lorry that took equipment out and the one that brought it back; keep other
+expenses (loading, labour) in their own field; and on a bill, show the total
+days per line and let the admin cut some off — out 15 days, bill 12 — like a
+discount.
+
+- **Transport and expenses are adjustments with a `category`**
+  (`transport_issue`, `transport_return`, `expense`). They stay charges, so
+  balances, `chargesTotal` and allocation work exactly as before. A bill
+  totals each category separately (`transportTotal`, `expensesTotal`) and
+  prints them in sections of their own. A blank reason is filled with the
+  category's name. Null is a general charge or credit — every older row.
+- **A bill takes every adjustment dated up to its end that no bill has
+  taken yet**, not only those inside its period. A lorry bill written up a
+  week late, dated the day it ran, used to fall between two bills — in the
+  balance, on no invoice. Bills already record the adjustment ids they
+  froze, so "not yet taken" needs no new column.
+- **Days cut** is per rent line, sent with the preview and the issue as
+  `daysCut: [{ lotId, to, days }]`. The line keeps its full `days` and
+  `amount` and records `daysCut` and `cutAmount` beside them; the money comes
+  off as one `days_cut` credit dated on the bill's last day — the same
+  mechanism as the discount. So the balance drops exactly with the bill,
+  `rentTotal` still matches what accrued, and the next bill, which subtracts
+  what had *accrued*, does not charge the cut days again: they are forgiven,
+  not deferred. A cut on a line that is not on the bill, or of more days than
+  the line has, is refused.
+- Bills print the cut on the line ("15 − 3 = 12") with the net amount, and
+  the rent total after the cut; the `days_cut` credit is not listed a second
+  time among the credits.

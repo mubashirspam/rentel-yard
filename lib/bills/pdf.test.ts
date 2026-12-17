@@ -24,6 +24,9 @@ const BILL: BillDetail = {
   damageTotal: 180_000,
   chargesTotal: 150_000,
   creditsTotal: 0,
+  transportTotal: 0,
+  expensesTotal: 0,
+  daysCutTotal: 0,
   grandTotal: 910_000,
   dueOn: '2026-07-07',
   issuedAt: '2026-06-30T12:00:00.000Z',
@@ -113,6 +116,34 @@ describe('bill PDF', () => {
 
     expect(pdf.toString('latin1')).toContain('NotoSans');
     expect(pdf.toString('latin1')).not.toContain('/Helvetica');
+  }, 30_000);
+
+  it('renders transport, other expenses and a days cut, in both formats (D73)', async () => {
+    const line = BILL.frozen.lines[0];
+    const bill: BillDetail = {
+      ...BILL,
+      chargesTotal: 350_000,
+      creditsTotal: 60_000,
+      transportTotal: 300_000,
+      expensesTotal: 50_000,
+      daysCutTotal: 60_000,
+      grandTotal: 1_050_000,
+      frozen: {
+        ...BILL.frozen,
+        lines: [{ ...line, daysCut: 3, cutAmount: 60_000 }],
+        adjustments: [
+          { id: 't-1', kind: 'charge', amount: 150_000, reason: 'Transport — issue', appliedOn: '2026-06-01', category: 'transport_issue' },
+          { id: 't-2', kind: 'charge', amount: 150_000, reason: 'Transport — return', appliedOn: '2026-06-29', category: 'transport_return' },
+          { id: 'e-1', kind: 'charge', amount: 50_000, reason: 'Loading', appliedOn: '2026-06-29', category: 'expense' },
+          { id: 'c-1', kind: 'credit', amount: 60_000, reason: 'Days cut (3 days)', appliedOn: '2026-06-30', category: 'days_cut' },
+        ],
+      },
+    };
+
+    for (const format of ['a4', 'thermal'] as const) {
+      const pdf = await renderBillPdf(bill, format);
+      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    }
   }, 30_000);
 
   it('renders the 80mm thermal variant', async () => {

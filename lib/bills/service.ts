@@ -34,7 +34,17 @@ import type { StaffSession } from '../auth/guard';
 import { db, schema, withTransaction, type Database } from '../db/client';
 import { ERROR_CODES, LedgerError } from '../errors';
 import type { IssueBillInput } from '../validation/money';
-import { buildBillDraft, defaultBillPeriod, type BillDraft, type BillScope } from './draft';
+import {
+  adjustmentTotals,
+  applyDaysCut,
+  buildBillDraft,
+  DaysCutError,
+  defaultBillPeriod,
+  PENDING_DAYS_CUT_ID,
+  type BillDraft,
+  type BillScope,
+  type DaysCut,
+} from './draft';
 
 export interface BillPreview extends BillDraft {
   accountId: string;
@@ -78,6 +88,12 @@ export interface BillSummary {
 }
 
 export interface BillDetail extends BillSummary {
+  /** Part of `chargesTotal`: transport out and back (D73). */
+  transportTotal: number;
+  /** Part of `chargesTotal`: other expenses (D73). */
+  expensesTotal: number;
+  /** Part of `creditsTotal`: rent taken off by cutting days (D73). */
+  daysCutTotal: number;
   account: AccountRow;
   customer: { id: string; name: string; mobile: string };
   /** The §09 bill header. Address and phone live in `settings`. */
@@ -109,7 +125,13 @@ export interface FrozenBill {
 export async function previewBill(
   session: StaffSession,
   accountId: string,
-  requested: { periodFrom?: string; periodTo?: string; scope?: BillScope; discount?: number },
+  requested: {
+    periodFrom?: string;
+    periodTo?: string;
+    scope?: BillScope;
+    discount?: number;
+    daysCut?: readonly DaysCut[];
+  },
   today: string,
 ): Promise<BillPreview> {
   const database = db();
@@ -120,8 +142,14 @@ export async function previewBill(
   const firstIssueOn = await firstIssuedOn(database, accountId);
   const period = resolvePeriod(account, lastPeriodTo, firstIssueOn, requested, today);
 
+  const billingConfig = await loadBillingConfig(database, session.orgId);
   const draft = withDiscount(
-    await buildDraft(database, session.orgId, account, period, requested.scope),
+    cutDays(
+      await buildDraft(database, session.orgId, account, period, requested.scope),
+      requested.daysCut ?? [],
+      billingConfig,
+      period.periodTo,
+    ),
     requested.discount ?? 0,
     DISCOUNT_REASON,
     period.periodTo,
@@ -153,7 +181,13 @@ export async function previewBill(
     customerName: customer.name,
     customerMobile: customer.mobile,
     accountBalance:
-      accrual.rentTotal + accrual.damageTotal + charges - paid - credits - (requested.discount ?? 0),
+      accrual.rentTotal +
+      accrual.damageTotal +
+      charges -
+      paid -
+      credits -
+      (requested.discount ?? 0) -
+      draft.daysCutTotal,
     lastPeriodTo,
     earlierPeriodGap: draft.billedEarlier - accruedWhenLastBilled,
   };
@@ -214,7 +248,7 @@ export async function issueBill(
       }
     }
 
-    const undiscounted = await buildDraft(
+    const uncut = await buildDraft(
       tx,
       session.orgId,
       account,
@@ -222,11 +256,7 @@ export async function issueBill(
       input.scope,
     );
 
-    if (
-      undiscounted.grandTotal === 0 &&
-      undiscounted.lines.length === 0 &&
-      undiscounted.damageLines.length === 0
-    ) {
+    if (uncut.grandTotal === 0 && uncut.lines.length === 0 && uncut.damageLines.length === 0) {
       throw new LedgerError(
         ERROR_CODES.CONFLICT,
         'There is nothing to bill in that period — no rent accrued, no damages, no charges.',
@@ -234,8 +264,36 @@ export async function issueBill(
       );
     }
 
-    // The discount is a credit dated on the bill's last day, so it lands on
-    // this bill and never on the next one, and the balance drops with it.
+    // Days cut (D73) and the discount are both credits dated on the bill's
+    // last day, so they land on this bill and never on the next one, and the
+    // balance drops with them.
+    const undiscounted = cutDays(
+      uncut,
+      input.daysCut ?? [],
+      await loadBillingConfig(tx, session.orgId),
+      input.periodTo,
+    );
+    const daysCutCredit = undiscounted.adjustments.find((a) => a.id === PENDING_DAYS_CUT_ID);
+    if (daysCutCredit) {
+      const [credit] = await tx
+        .insert(schema.adjustments)
+        .values({
+          orgId: session.orgId,
+          accountId: input.accountId,
+          kind: 'credit',
+          amount: daysCutCredit.amount,
+          reason: daysCutCredit.reason,
+          category: 'days_cut',
+          appliedOn: input.periodTo,
+          clientUuid: `bill-days-cut-${randomUUID()}`,
+          createdBy: session.userId,
+        })
+        .returning({ id: schema.adjustments.id });
+      undiscounted.adjustments = undiscounted.adjustments.map((a) =>
+        a.id === PENDING_DAYS_CUT_ID ? { ...a, id: credit.id } : a,
+      );
+    }
+
     const discount = input.discount ?? 0;
     const discountReason = input.discountReason?.trim() || DISCOUNT_REASON;
     let draft = withDiscount(undiscounted, discount, discountReason, input.periodTo);
@@ -411,8 +469,11 @@ async function loadBillDetail(orgId: string, billId: string, asOf: string): Prom
       .orderBy(asc(schema.payments.paidOn)),
   ]);
 
+  const frozen = row.lines as FrozenBill;
+
   return {
     ...toSummary(row, allocated, asOf),
+    ...breakdown(frozen),
     account,
     customer,
     org: {
@@ -421,7 +482,7 @@ async function loadBillDetail(orgId: string, billId: string, asOf: string): Prom
       phone: settings?.yardPhone ?? null,
       termsText: settings?.termsText ?? null,
     },
-    frozen: row.lines as FrozenBill,
+    frozen,
     payments: allocations,
   };
 }
@@ -753,7 +814,7 @@ function withDiscount(
     ...draft,
     adjustments: [
       ...draft.adjustments,
-      { id: PENDING_DISCOUNT_ID, kind: 'credit', amount: discount, reason, appliedOn },
+      { id: PENDING_DISCOUNT_ID, kind: 'credit', amount: discount, reason, appliedOn, category: null },
     ],
     creditsTotal: draft.creditsTotal + discount,
     grandTotal: draft.grandTotal - discount,
@@ -768,10 +829,11 @@ async function buildDraft(
   period: { periodFrom: string; periodTo: string },
   scope: BillScope = 'all',
 ): Promise<BillDraft> {
-  const [config, movements, adjustments] = await Promise.all([
+  const [config, movements, adjustments, billedAdjustmentIds] = await Promise.all([
     loadBillingConfig(tx, orgId),
     loadMovements(tx, account.id),
     loadAdjustments(tx, account.id),
+    adjustmentIdsOnBills(tx, account.id),
   ]);
 
   // What the previous bill recorded charging on lots still out — the record
@@ -796,7 +858,50 @@ async function buildDraft(
     config,
     scope,
     previousOpenDays: lastFrozen?.openDaysBilledByLot,
+    billedAdjustmentIds,
   });
+}
+
+/**
+ * Every adjustment already frozen into a bill on this account. A charge dated
+ * inside a period that was billed before it was written up has not been taken
+ * by any bill, so the next one takes it (D73) rather than letting it fall
+ * between the two.
+ */
+async function adjustmentIdsOnBills(tx: Database, accountId: string): Promise<Set<string>> {
+  const rows = await tx
+    .select({ lines: schema.bills.lines })
+    .from(schema.bills)
+    .where(eq(schema.bills.accountId, accountId));
+
+  const ids = new Set<string>();
+  for (const row of rows) {
+    for (const adjustment of (row.lines as FrozenBill | null)?.adjustments ?? []) ids.add(adjustment.id);
+  }
+  return ids;
+}
+
+/** The D73 split of a frozen bill's charges and credits. Zero on older bills. */
+function breakdown(frozen: FrozenBill) {
+  const { transportTotal, expensesTotal, daysCutTotal } = adjustmentTotals(frozen.adjustments ?? []);
+  return { transportTotal, expensesTotal, daysCutTotal };
+}
+
+/** `applyDaysCut`, with its refusal turned into the ledger's own error. */
+function cutDays(
+  draft: BillDraft,
+  cuts: readonly DaysCut[],
+  config: Awaited<ReturnType<typeof loadBillingConfig>>,
+  appliedOn: string,
+): BillDraft {
+  try {
+    return applyDaysCut(draft, cuts, config, appliedOn);
+  } catch (failure) {
+    if (failure instanceof DaysCutError) {
+      throw new LedgerError(ERROR_CODES.CONFLICT, failure.message, { field: 'daysCut' });
+    }
+    throw failure;
+  }
 }
 
 /**

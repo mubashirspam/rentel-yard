@@ -437,6 +437,15 @@ export const payments = pgTable(
   ],
 );
 
+/** See `adjustments.category`. */
+export const ADJUSTMENT_CATEGORIES = [
+  'transport_issue',
+  'transport_return',
+  'expense',
+  'days_cut',
+] as const;
+export type AdjustmentCategory = (typeof ADJUSTMENT_CATEGORIES)[number];
+
 export const adjustments = pgTable(
   'adjustments',
   {
@@ -451,6 +460,17 @@ export const adjustments = pgTable(
     /** Paise, always positive. Direction comes from `kind`. */
     amount: money('amount').notNull(),
     reason: text('reason').notNull(),
+    /**
+     * What the adjustment is for, so a bill can print it in its own section
+     * (D73). Null is a general charge or credit, which is every row written
+     * before categories existed.
+     *
+     *  - `transport_issue`  — the lorry that took equipment out to the site
+     *  - `transport_return` — the lorry that brought it back
+     *  - `expense`          — loading, labour, anything else the yard paid for
+     *  - `days_cut`         — days taken off rent lines when a bill was issued
+     */
+    category: text('category', { enum: ADJUSTMENT_CATEGORIES }),
     appliedOn: date('applied_on').notNull(),
     clientUuid: text('client_uuid').notNull(),
     createdBy: uuid('created_by').references(() => users.id),
@@ -461,6 +481,10 @@ export const adjustments = pgTable(
     unique('adjustments_org_client_uuid_key').on(t.orgId, t.clientUuid),
     check('adjustments_amount_check', sql`${t.amount} > 0`),
     check('adjustments_kind_check', sql`${t.kind} in ('charge', 'credit')`),
+    check(
+      'adjustments_category_check',
+      sql`${t.category} is null or ${t.category} in ('transport_issue', 'transport_return', 'expense', 'days_cut')`,
+    ),
     index('adjustments_account_idx').on(t.accountId),
     index('adjustments_org_seq_idx').on(t.orgId, t.serverSeq),
   ],

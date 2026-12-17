@@ -20,6 +20,7 @@ import {
 } from '../accrual';
 import type { StaffSession } from '../auth/guard';
 import { db, schema, withTransaction, type Database } from '../db/client';
+import type { AdjustmentCategory } from '../db/schema';
 import { LedgerError, ERROR_CODES } from '../errors';
 import type {
   CloseAccountInput,
@@ -126,6 +127,8 @@ export type LedgerEntry =
       at: string;
       movedAt: string;
       adjustmentKind: 'charge' | 'credit';
+      /** D73: transport out or back, another expense, or a days cut. */
+      category: AdjustmentCategory | null;
       amount: number;
       reason: string;
       by: string | null;
@@ -1080,6 +1083,7 @@ async function buildLedger(
         at: row.appliedOn,
         movedAt: row.appliedOn,
         adjustmentKind: row.kind,
+        category: row.category,
         amount: row.amount,
         reason: row.reason,
         by: null,

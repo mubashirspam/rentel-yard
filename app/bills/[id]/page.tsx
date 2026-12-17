@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { WhatsAppComposer } from '@/components/domain/whatsapp-composer';
 import { Card, Chip, PageHeader, Screen, SectionTitle } from '@/components/ui/layout';
 import { BigMoney, Money, Qty } from '@/components/ui/money';
+import { adjustmentText, billedDays, daysText, netAmount } from '@/lib/bills/display';
 import { requireCapability } from '@/lib/auth/guard';
 import { orNotFound, requirePageSession } from '@/lib/auth/page';
 import { billPayInfo } from '@/lib/bills/pay-info';
@@ -53,7 +54,12 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
         grandTotal: bill.grandTotal,
         outstanding: bill.outstanding,
         dueOn: bill.dueOn,
-        lines: bill.frozen.lines,
+        // After any days cut (D73): the customer is told what they pay for.
+        lines: bill.frozen.lines.map((line) => ({
+          ...line,
+          days: billedDays(line),
+          amount: netAmount(line),
+        })),
         payUrl: billPayInfo(bill, await loadPaymentDetails(session.orgId)).url,
       }),
     },
@@ -158,12 +164,12 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
                 <td className="px-2 py-2 text-right tabular">
                   {line.to ? formatDay(line.to) : '(open)'}
                 </td>
-                <td className="px-2 py-2 text-right tabular">{line.days}</td>
+                <td className="px-2 py-2 text-right tabular">{daysText(line)}</td>
                 <td className="px-2 py-2 text-right tabular">
                   <Money paise={line.ratePerDay} paiseDigits symbol={false} />
                 </td>
                 <td className="px-3 py-2 text-right">
-                  <Money paise={line.amount} />
+                  <Money paise={netAmount(line)} />
                 </td>
               </tr>
             ))}
@@ -185,11 +191,16 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
                   <Money paise={line.amount} />
                 </li>
               ))}
-              {bill.frozen.adjustments.map((adjustment) => (
+              {bill.frozen.adjustments
+                .filter((adjustment) => adjustment.category !== 'days_cut')
+                .map((adjustment) => (
                 <li key={adjustment.id} className="flex justify-between gap-3 px-4 py-2 text-sm">
                   <span>
-                    {adjustment.reason}{' '}
-                    <span className="text-ink-3">({adjustment.kind})</span>
+                    {adjustmentText(adjustment)}{' '}
+                    <span className="text-ink-3">
+                      · {formatDay(adjustment.appliedOn)}
+                      {adjustment.category ? '' : ` (${adjustment.kind})`}
+                    </span>
                   </span>
                   <Money
                     paise={adjustment.kind === 'credit' ? -adjustment.amount : adjustment.amount}

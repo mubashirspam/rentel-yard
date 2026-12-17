@@ -19,6 +19,7 @@ export const GET = handler(async (request: Request) => {
     periodTo: url.searchParams.get('periodTo') ?? undefined,
     scope: url.searchParams.get('scope') ?? undefined,
     discount: url.searchParams.get('discount') ?? undefined,
+    daysCut: url.searchParams.get('daysCut') ?? undefined,
   });
 
   return ok({
@@ -30,6 +31,7 @@ export const GET = handler(async (request: Request) => {
         periodTo: input.periodTo,
         scope: input.scope,
         discount: input.discount,
+        daysCut: input.daysCut,
       },
       today(),
     ),
